@@ -1,7 +1,12 @@
+Ss
 ---
 - name: Configure app server (VM2)
   hosts: app
   become: yes
+
+  vars:
+    project_dir: /home/student/ml-prediction-service
+    db_password: "{{ vault_db_password }}"
 
   tasks:
     - name: Update apt cache
@@ -31,22 +36,56 @@
     - name: Clone/update project repository
       git:
         repo: "git@github.com:Thanoss-blip/ml-prediction-service.git"
-        dest: /home/student/ml-prediction-service
+        dest: "{{ project_dir }}"
         version: main
         update: yes
       become_user: student
 
-    - name: Copy .env file with DB password
+    - name: Create docker environment file
       copy:
-        content: "DB_PASSWORD=Ds_22112003\n"
-        dest: /home/student/ml-prediction-service/docker/.env
+        content: "DB_PASSWORD={{ db_password }}\n"
+        dest: "{{ project_dir }}/docker/.env"
         owner: student
+        group: student
         mode: '0600'
+      no_log: true
 
-    - name: Start ML service via docker-compose
+    - name: Ensure monitoring directory exists
+      file:
+        path: "{{ project_dir }}/monitoring"
+        state: directory
+        owner: student
+        group: student
+        mode: '0755'
+
+    - name: Check monitoring configuration files
+      stat:
+        path: "{{ project_dir }}/monitoring/{{ item }}"
+      loop:
+        - prometheus.yml
+        - alerts.yml
+        - alertmanager.yml
+        - grafana-dashboard.json
+      register: monitoring_files
+
+    - name: Fail if monitoring configuration is missing
+      fail:
+        msg: "Monitoring configuration file is missing: {{ item.item }}"
+      loop: "{{ monitoring_files.results }}"
+      when: not item.stat.exists
+
+    - name: Validate Docker Compose configuration
+      command: docker-compose -f docker/docker-compose.yml config
+      args:
+        chdir: "{{ project_dir }}"
+      become_user: student
+      changed_when: false
+
+    - name: Start ML service and monitoring stack
       command: docker-compose -f docker/docker-compose.yml up -d --build
       args:
-        chdir: /home/student/ml-prediction-service
+        chdir: "{{ project_dir }}"
       become_user: student
       register: compose_result
-      changed_when: "'Creating' in compose_result.stderr or 'Recreating' in compose_result.stderr or 'Starting' in compose_result.stderr"
+      changed_when: "'Creating' in compose_result.stderr or 'Recreating' in compose_result.stderr or 'Starting' in compose_result.stderr or 'Building' in compose_result.stderr"
+
